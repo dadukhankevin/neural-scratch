@@ -381,7 +381,11 @@ body {
   padding: 18px 18px 44px;
   display: flex;
   flex-direction: column;
-  gap: 24px;
+  gap: 20px;
+}
+
+.workspace > * {
+  flex-shrink: 0;
 }
 
 .graph-intro {

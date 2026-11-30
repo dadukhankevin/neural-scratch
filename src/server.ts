@@ -17,6 +17,7 @@ import {
   cloneGraphs,
   computeCircuitDiff,
   createDefaultCircuit,
+  createTransformerCircuit,
   VerifiedBadgeSchema,
 } from "./schema.js";
 
@@ -61,6 +62,10 @@ const STATE_FILE = path.join(DATA_DIR, "circuit.json");
 const EXAMPLE_MODEL_PATH = path.join(
   PLUGIN_ROOT,
   "examples/hierarchical_cardiac_snn.py",
+);
+const EXAMPLE_TRANSFORMER_PATH = path.join(
+  PLUGIN_ROOT,
+  "examples/mini_gpt_transformer.py",
 );
 
 function ensureDataDir(): void {
@@ -194,15 +199,22 @@ registerAppTool(
       resetToDefault: z
         .boolean()
         .optional()
-        .describe("If true, resets the persisted circuit to the built-in Multi-Timescale Cardiac SNN demo."),
+        .describe("If true, resets the persisted circuit to the built-in default demo."),
+      preset: z
+        .enum(["cardiac_snn", "gpt_transformer"])
+        .optional()
+        .describe("Optional built-in example model to load (cardiac_snn or gpt_transformer)."),
     },
     _meta: PANE_META,
   },
   async (args) => {
-    let doc = args?.resetToDefault
-      ? createDefaultCircuit(EXAMPLE_MODEL_PATH)
-      : loadDocument();
-    if (args?.resetToDefault) {
+    let doc =
+      args?.preset === "gpt_transformer"
+        ? createTransformerCircuit(EXAMPLE_TRANSFORMER_PATH)
+        : args?.preset === "cardiac_snn" || args?.resetToDefault
+          ? createDefaultCircuit(EXAMPLE_MODEL_PATH)
+          : loadDocument();
+    if (args?.resetToDefault || args?.preset) {
       saveDocument(doc);
     }
     if (args?.focusGraphId && doc.graphs[args.focusGraphId]) {

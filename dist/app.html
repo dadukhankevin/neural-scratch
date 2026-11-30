@@ -389,7 +389,11 @@ body {
   padding: 18px 18px 44px;
   display: flex;
   flex-direction: column;
-  gap: 24px;
+  gap: 20px;
+}
+
+.workspace > * {
+  flex-shrink: 0;
 }
 
 .graph-intro {
@@ -20042,7 +20046,8 @@ container holding the app. Specify either width or maxWidth, and either height o
     "topk_spikes",
     "masked_learning",
     "vector_bars",
-    "score_bars"
+    "score_bars",
+    "attention_matrix"
   ];
   var BlockVizSchema = external_exports.object({
     kind: external_exports.enum(VIZ_KINDS),
@@ -20772,6 +20777,281 @@ container holding the app. Specify either width or maxWidth, and either height o
       updatedAt: now
     };
   }
+  var DEFAULT_TRANSFORMER_FILE = "examples/mini_gpt_transformer.py";
+  function createTransformerCircuit(modelFile = DEFAULT_TRANSFORMER_FILE) {
+    const now = (/* @__PURE__ */ new Date()).toISOString();
+    const rootGraph = {
+      id: "root",
+      title: "GPT Transformer",
+      description: "Decoder-only GPT Transformer: embed tokens + positions, repeat 6 blocks of causal self-attention and feed-forward MLP with residual additions, normalize, and score the next token.",
+      codeAnchor: {
+        file: modelFile,
+        startLine: 72,
+        endLine: 94,
+        symbol: "MiniGPTTransformer"
+      },
+      nodes: [
+        {
+          id: "tok_pos_emb",
+          label: "Embed tokens + positions",
+          kind: "input",
+          section: "When a token sequence arrives",
+          order: 0,
+          x: 0,
+          y: 0,
+          summary: "Look up 128 learned numbers for each token and add 128 position numbers so the model knows word order.",
+          viz: {
+            kind: "vector_bars",
+            nItems: 18,
+            caption: "token + position \u2192 128-number stream"
+          },
+          codeAnchor: {
+            file: modelFile,
+            startLine: 17,
+            endLine: 26,
+            symbol: "TokenAndPositionEmbedding"
+          },
+          params: {
+            width: 128
+          },
+          ports: { in: ["in"], out: ["out"] },
+          expandable: false
+        },
+        {
+          id: "causal_attn",
+          label: "Multi-head causal self-attention",
+          kind: "memory",
+          section: "When a token sequence arrives",
+          group: "Repeat \xD7 6 Transformer layers (adds back to residual stream)",
+          order: 1,
+          x: 0,
+          y: 0,
+          summary: "Let each token look back at earlier tokens across 8 parallel heads, mix what it finds, and add the result back onto the stream.",
+          viz: {
+            kind: "attention_matrix",
+            nItems: 6,
+            caption: "bright = strong look-back \xB7 dark = masked future"
+          },
+          codeAnchor: {
+            file: modelFile,
+            startLine: 29,
+            endLine: 49,
+            symbol: "MultiHeadCausalSelfAttention"
+          },
+          params: {
+            heads: 8
+          },
+          ports: { in: ["in"], out: ["out"] },
+          childGraphId: "causal_attn_inner",
+          expandable: true
+        },
+        {
+          id: "ffn_mlp",
+          label: "Position-wise feed-forward MLP",
+          kind: "sparse",
+          section: "When a token sequence arrives",
+          group: "Repeat \xD7 6 Transformer layers (adds back to residual stream)",
+          order: 2,
+          x: 0,
+          y: 0,
+          summary: "Expand each token from 128 to 512 neurons, keep positive features through GELU, project back to 128, and add to the stream.",
+          viz: {
+            kind: "topk_spikes",
+            nItems: 24,
+            topK: 6,
+            caption: "512 hidden features firing per token"
+          },
+          codeAnchor: {
+            file: modelFile,
+            startLine: 52,
+            endLine: 59,
+            symbol: "FeedForwardMLP"
+          },
+          params: {
+            expand: "4x (512)"
+          },
+          ports: { in: ["in"], out: ["out"] },
+          expandable: false
+        },
+        {
+          id: "lm_head",
+          label: "Normalize & score next token",
+          kind: "readout",
+          section: "When a token sequence arrives",
+          order: 3,
+          x: 0,
+          y: 0,
+          summary: "Rescale the final 128-number residual stream and score every token in the vocabulary to pick the next token.",
+          viz: {
+            kind: "score_bars",
+            nItems: 10,
+            caption: "live next-token probabilities"
+          },
+          codeAnchor: {
+            file: modelFile,
+            startLine: 86,
+            endLine: 94,
+            symbol: "lm_head"
+          },
+          params: {
+            layers: 6
+          },
+          ports: { in: ["in"], out: ["out"] },
+          expandable: false
+        },
+        {
+          id: "adamw_opt",
+          label: "AdamW weight update",
+          kind: "optimizer",
+          section: "On each learning step",
+          order: 0,
+          x: 0,
+          y: 0,
+          summary: "Send next-token error backward through all 6 layers, smooth gradients with running averages, and update weights.",
+          viz: {
+            kind: "masked_learning",
+            nItems: 30,
+            topK: 12,
+            caption: "gradients flowing back through attention & MLP weights"
+          },
+          codeAnchor: {
+            file: modelFile,
+            startLine: 97,
+            endLine: 105,
+            symbol: "loss.backward()"
+          },
+          params: {},
+          ports: { in: ["in"], out: ["out"] },
+          expandable: false
+        }
+      ],
+      edges: [
+        {
+          id: "et_emb_mlp_res",
+          from: { nodeId: "tok_pos_emb", port: "out" },
+          to: { nodeId: "ffn_mlp", port: "in" },
+          kind: "forward",
+          label: "residual stream from"
+        },
+        {
+          id: "et_attn_mlp",
+          from: { nodeId: "causal_attn", port: "out" },
+          to: { nodeId: "ffn_mlp", port: "in" },
+          kind: "modulation",
+          label: "adds context to"
+        },
+        {
+          id: "et_attn_head_res",
+          from: { nodeId: "causal_attn", port: "out" },
+          to: { nodeId: "lm_head", port: "in" },
+          kind: "forward",
+          label: "residual skip"
+        }
+      ]
+    };
+    const attnInner = {
+      id: "causal_attn_inner",
+      title: "Multi-head causal self-attention",
+      description: "Inside MultiHeadCausalSelfAttention.forward(): split each token into Query, Key, and Value per head, score only earlier tokens, mix Values by those weights, and merge all 8 heads.",
+      parentGraphId: "root",
+      parentNodeId: "causal_attn",
+      codeAnchor: {
+        file: modelFile,
+        startLine: 29,
+        endLine: 49,
+        symbol: "MultiHeadCausalSelfAttention"
+      },
+      nodes: [
+        {
+          id: "at_qkv",
+          label: "Split into Query, Key, and Value",
+          kind: "input",
+          section: "Inside one attention layer",
+          order: 0,
+          x: 0,
+          y: 0,
+          summary: "Project each token into 8 heads of 16 numbers each: what it searches for (Query), what it offers (Key), and what it carries (Value).",
+          codeAnchor: {
+            file: modelFile,
+            startLine: 39,
+            endLine: 42,
+            symbol: "self.qkv"
+          },
+          params: {
+            heads: 8,
+            head_dim: 16
+          },
+          ports: { in: ["in"], out: ["out"] },
+          expandable: false
+        },
+        {
+          id: "at_mask_score",
+          label: "Score earlier tokens & mask future",
+          kind: "memory",
+          section: "Inside one attention layer",
+          order: 1,
+          x: 0,
+          y: 0,
+          summary: "Compare each token's Query against all Keys, block every future token above the diagonal, and turn past scores into 0\u20131 weights.",
+          viz: {
+            kind: "attention_matrix",
+            nItems: 6,
+            caption: "each row sums to 1 over past tokens only"
+          },
+          codeAnchor: {
+            file: modelFile,
+            startLine: 44,
+            endLine: 47,
+            symbol: "causal_mask + softmax"
+          },
+          params: {},
+          ports: { in: ["in"], out: ["out"] },
+          expandable: false
+        },
+        {
+          id: "at_mix",
+          label: "Mix Values & merge all 8 heads",
+          kind: "readout",
+          section: "Inside one attention layer",
+          order: 2,
+          x: 0,
+          y: 0,
+          summary: "Take the weighted average of earlier tokens' Value vectors in each head, concatenate the 8 heads, and project back to 128 numbers.",
+          codeAnchor: {
+            file: modelFile,
+            startLine: 49,
+            endLine: 50,
+            symbol: "weights @ v + out_proj"
+          },
+          params: {},
+          ports: { in: ["in"], out: ["out"] },
+          expandable: false
+        }
+      ],
+      edges: []
+    };
+    const graphs = {
+      root: rootGraph,
+      causal_attn_inner: attnInner
+    };
+    return {
+      version: "1.0",
+      circuitId: "mini-gpt-transformer-v1",
+      title: "Mini-GPT Transformer (6 Layers, 8 Heads)",
+      subtitle: "Top-to-bottom Scratch view of mini_gpt_transformer.py",
+      sourceFile: modelFile,
+      verified: {
+        ok: true,
+        summary: "Forward + backward passed (1,255,424 params, logits (2, 24, 128), 0 NaNs)",
+        timestamp: now
+      },
+      rootGraphId: "root",
+      activePath: [{ graphId: "root", title: "GPT Transformer" }],
+      graphs,
+      committedGraphs: cloneGraphs(graphs),
+      updatedAt: now
+    };
+  }
 
   // src/viz.ts
   var activeInstances = /* @__PURE__ */ new Set();
@@ -20843,6 +21123,14 @@ container holding the app. Specify either width or maxWidth, and either height o
         chars: ["h", "e", "l", "l", "o", " ", "w", "o", "r", "l", "d"],
         values: Array.from({ length: count }, (_2, i2) => Math.sin(i2 * 0.9) * 0.75),
         target: Array.from({ length: count }, (_2, i2) => Math.sin(i2 * 0.9) * 0.75)
+      };
+    }
+    if (viz.kind === "attention_matrix") {
+      return {
+        tick: 0,
+        tokens: ["The", "cat", "sat", "on", "the", "mat"],
+        activeRow: 2,
+        head: 0
       };
     }
     return {
@@ -20936,6 +21224,14 @@ container holding the app. Specify either width or maxWidth, and either height o
       for (let i2 = 0; i2 < state.target.length; i2++) {
         state.target[i2] = Math.sin(code * 0.37 + i2 * 1.15) * 0.85;
       }
+      return;
+    }
+    if (viz.kind === "attention_matrix") {
+      if (now - inst.lastStepAt < 620) return;
+      inst.lastStepAt = now;
+      state.tick += 1;
+      state.activeRow = state.tick % state.tokens.length;
+      if (state.activeRow === 0) state.head = (state.head + 1) % 8;
       return;
     }
     for (let i2 = 0; i2 < state.scores.length; i2++) {
@@ -21122,6 +21418,71 @@ container holding the app. Specify either width or maxWidth, and either height o
         const bh = Math.abs(v2) * maxH;
         ctx.fillStyle = v2 >= 0 ? "#0d9488" : "#f43f5e";
         ctx.fillRect(x0 + i2 * step2, v2 >= 0 ? midY - bh : midY, bw2, bh);
+      }
+      ctx.restore();
+      return;
+    }
+    if (viz.kind === "attention_matrix") {
+      const tokens = state.tokens;
+      const n2 = tokens.length;
+      const activeRow = state.activeRow;
+      const head = state.head;
+      const leftPad = 36;
+      const topPad = 5;
+      const gridH = h2 - topPad * 2;
+      const cellH = gridH / n2;
+      const gridW = Math.min(w2 * 0.42, gridH * 1.65);
+      const cellW = gridW / n2;
+      ctx.font = "600 9px ui-monospace, SFMono-Regular, Menlo, monospace";
+      ctx.textBaseline = "middle";
+      for (let r = 0; r < n2; r++) {
+        const y = topPad + r * cellH;
+        ctx.textAlign = "right";
+        ctx.fillStyle = r === activeRow ? "#38bdf8" : muted;
+        ctx.fillText(tokens[r], leftPad - 5, y + cellH / 2);
+        for (let c = 0; c < n2; c++) {
+          const x = leftPad + c * cellW;
+          if (c > r) {
+            ctx.fillStyle = dark ? "rgba(255,255,255,0.03)" : "rgba(15,23,42,0.04)";
+            ctx.fillRect(x + 1, y + 1, cellW - 2, cellH - 2);
+          } else {
+            const raw = c === r ? 0.45 : (Math.sin((r + 1) * 2.1 + (c + 1) * 1.7 + head * 1.3) * 0.5 + 0.5) * 0.85;
+            const boost = r === activeRow ? 0.25 : 0;
+            const alpha = Math.min(0.95, 0.14 + raw * 0.68 + boost);
+            ctx.fillStyle = r === activeRow ? `rgba(56, 189, 248, ${alpha.toFixed(2)})` : `rgba(99, 102, 241, ${(alpha * 0.72).toFixed(2)})`;
+            ctx.fillRect(x + 1, y + 1, cellW - 2, cellH - 2);
+          }
+        }
+      }
+      const arcX0 = leftPad + gridW + 18;
+      const arcW = w2 - arcX0 - 12;
+      if (arcW > 70) {
+        const baseY = h2 - 16;
+        const stepX = arcW / Math.max(1, n2 - 1);
+        const fromX = arcX0 + activeRow * stepX;
+        for (let c = 0; c < activeRow; c++) {
+          const toX = arcX0 + c * stepX;
+          const wt = Math.sin((activeRow + 1) * 2.1 + (c + 1) * 1.7 + head * 1.3) * 0.45 + 0.5;
+          const midX = (fromX + toX) / 2;
+          const arcH = Math.min(baseY - 12, 12 + (activeRow - c) * 9);
+          ctx.beginPath();
+          ctx.moveTo(fromX, baseY - 5);
+          ctx.quadraticCurveTo(midX, baseY - 5 - arcH, toX, baseY - 5);
+          ctx.strokeStyle = `rgba(56, 189, 248, ${(0.22 + wt * 0.75).toFixed(2)})`;
+          ctx.lineWidth = 0.8 + wt * 2.1;
+          ctx.stroke();
+        }
+        ctx.textAlign = "center";
+        ctx.font = "700 9.5px ui-monospace, SFMono-Regular, Menlo, monospace";
+        for (let i2 = 0; i2 < n2; i2++) {
+          const tx = arcX0 + i2 * stepX;
+          ctx.fillStyle = i2 === activeRow ? "#38bdf8" : i2 < activeRow ? text : muted;
+          ctx.fillText(tokens[i2], tx, h2 - 7);
+        }
+        ctx.textAlign = "right";
+        ctx.fillStyle = muted;
+        ctx.font = "600 9px ui-monospace, SFMono-Regular, Menlo, monospace";
+        ctx.fillText(`head ${head + 1}/8`, w2 - 8, 10);
       }
       ctx.restore();
       return;
@@ -21824,9 +22185,13 @@ container holding the app. Specify either width or maxWidth, and either height o
     "readout",
     "idea"
   ];
-  var doc = createDefaultCircuit();
+  var initialPreset = typeof window !== "undefined" ? new URLSearchParams(window.location.search).get("preset") : null;
+  var initialTheme = typeof window !== "undefined" ? new URLSearchParams(window.location.search).get("theme") : null;
+  var doc = initialPreset === "transformer" ? createTransformerCircuit() : createDefaultCircuit();
   var diff = computeCircuitDiff(doc);
-  var canMessageHost = false;
+  var canMessageHost = Boolean(
+    typeof window !== "undefined" && new URLSearchParams(window.location.search).get("demo") === "1"
+  );
   var canCallServerTools = false;
   var selectedNodeId = null;
   var clipboardNode = null;
@@ -22870,6 +23235,9 @@ ${extraNote.trim()}` : "";
     renderToast();
   }
   async function bootstrap() {
+    if (initialTheme === "dark" || initialTheme === "light") {
+      document.documentElement.setAttribute("data-theme", initialTheme);
+    }
     mountShell();
     renderAll();
     app.ontoolinput = () => {

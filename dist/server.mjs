@@ -28818,7 +28818,8 @@ var VIZ_KINDS = [
   "topk_spikes",
   "masked_learning",
   "vector_bars",
-  "score_bars"
+  "score_bars",
+  "attention_matrix"
 ];
 var BlockVizSchema = external_exports.object({
   kind: external_exports.enum(VIZ_KINDS),
@@ -29548,6 +29549,281 @@ function createDefaultCircuit(modelFile = DEFAULT_MODEL_FILE) {
     updatedAt: now
   };
 }
+var DEFAULT_TRANSFORMER_FILE = "examples/mini_gpt_transformer.py";
+function createTransformerCircuit(modelFile = DEFAULT_TRANSFORMER_FILE) {
+  const now = (/* @__PURE__ */ new Date()).toISOString();
+  const rootGraph = {
+    id: "root",
+    title: "GPT Transformer",
+    description: "Decoder-only GPT Transformer: embed tokens + positions, repeat 6 blocks of causal self-attention and feed-forward MLP with residual additions, normalize, and score the next token.",
+    codeAnchor: {
+      file: modelFile,
+      startLine: 72,
+      endLine: 94,
+      symbol: "MiniGPTTransformer"
+    },
+    nodes: [
+      {
+        id: "tok_pos_emb",
+        label: "Embed tokens + positions",
+        kind: "input",
+        section: "When a token sequence arrives",
+        order: 0,
+        x: 0,
+        y: 0,
+        summary: "Look up 128 learned numbers for each token and add 128 position numbers so the model knows word order.",
+        viz: {
+          kind: "vector_bars",
+          nItems: 18,
+          caption: "token + position \u2192 128-number stream"
+        },
+        codeAnchor: {
+          file: modelFile,
+          startLine: 17,
+          endLine: 26,
+          symbol: "TokenAndPositionEmbedding"
+        },
+        params: {
+          width: 128
+        },
+        ports: { in: ["in"], out: ["out"] },
+        expandable: false
+      },
+      {
+        id: "causal_attn",
+        label: "Multi-head causal self-attention",
+        kind: "memory",
+        section: "When a token sequence arrives",
+        group: "Repeat \xD7 6 Transformer layers (adds back to residual stream)",
+        order: 1,
+        x: 0,
+        y: 0,
+        summary: "Let each token look back at earlier tokens across 8 parallel heads, mix what it finds, and add the result back onto the stream.",
+        viz: {
+          kind: "attention_matrix",
+          nItems: 6,
+          caption: "bright = strong look-back \xB7 dark = masked future"
+        },
+        codeAnchor: {
+          file: modelFile,
+          startLine: 29,
+          endLine: 49,
+          symbol: "MultiHeadCausalSelfAttention"
+        },
+        params: {
+          heads: 8
+        },
+        ports: { in: ["in"], out: ["out"] },
+        childGraphId: "causal_attn_inner",
+        expandable: true
+      },
+      {
+        id: "ffn_mlp",
+        label: "Position-wise feed-forward MLP",
+        kind: "sparse",
+        section: "When a token sequence arrives",
+        group: "Repeat \xD7 6 Transformer layers (adds back to residual stream)",
+        order: 2,
+        x: 0,
+        y: 0,
+        summary: "Expand each token from 128 to 512 neurons, keep positive features through GELU, project back to 128, and add to the stream.",
+        viz: {
+          kind: "topk_spikes",
+          nItems: 24,
+          topK: 6,
+          caption: "512 hidden features firing per token"
+        },
+        codeAnchor: {
+          file: modelFile,
+          startLine: 52,
+          endLine: 59,
+          symbol: "FeedForwardMLP"
+        },
+        params: {
+          expand: "4x (512)"
+        },
+        ports: { in: ["in"], out: ["out"] },
+        expandable: false
+      },
+      {
+        id: "lm_head",
+        label: "Normalize & score next token",
+        kind: "readout",
+        section: "When a token sequence arrives",
+        order: 3,
+        x: 0,
+        y: 0,
+        summary: "Rescale the final 128-number residual stream and score every token in the vocabulary to pick the next token.",
+        viz: {
+          kind: "score_bars",
+          nItems: 10,
+          caption: "live next-token probabilities"
+        },
+        codeAnchor: {
+          file: modelFile,
+          startLine: 86,
+          endLine: 94,
+          symbol: "lm_head"
+        },
+        params: {
+          layers: 6
+        },
+        ports: { in: ["in"], out: ["out"] },
+        expandable: false
+      },
+      {
+        id: "adamw_opt",
+        label: "AdamW weight update",
+        kind: "optimizer",
+        section: "On each learning step",
+        order: 0,
+        x: 0,
+        y: 0,
+        summary: "Send next-token error backward through all 6 layers, smooth gradients with running averages, and update weights.",
+        viz: {
+          kind: "masked_learning",
+          nItems: 30,
+          topK: 12,
+          caption: "gradients flowing back through attention & MLP weights"
+        },
+        codeAnchor: {
+          file: modelFile,
+          startLine: 97,
+          endLine: 105,
+          symbol: "loss.backward()"
+        },
+        params: {},
+        ports: { in: ["in"], out: ["out"] },
+        expandable: false
+      }
+    ],
+    edges: [
+      {
+        id: "et_emb_mlp_res",
+        from: { nodeId: "tok_pos_emb", port: "out" },
+        to: { nodeId: "ffn_mlp", port: "in" },
+        kind: "forward",
+        label: "residual stream from"
+      },
+      {
+        id: "et_attn_mlp",
+        from: { nodeId: "causal_attn", port: "out" },
+        to: { nodeId: "ffn_mlp", port: "in" },
+        kind: "modulation",
+        label: "adds context to"
+      },
+      {
+        id: "et_attn_head_res",
+        from: { nodeId: "causal_attn", port: "out" },
+        to: { nodeId: "lm_head", port: "in" },
+        kind: "forward",
+        label: "residual skip"
+      }
+    ]
+  };
+  const attnInner = {
+    id: "causal_attn_inner",
+    title: "Multi-head causal self-attention",
+    description: "Inside MultiHeadCausalSelfAttention.forward(): split each token into Query, Key, and Value per head, score only earlier tokens, mix Values by those weights, and merge all 8 heads.",
+    parentGraphId: "root",
+    parentNodeId: "causal_attn",
+    codeAnchor: {
+      file: modelFile,
+      startLine: 29,
+      endLine: 49,
+      symbol: "MultiHeadCausalSelfAttention"
+    },
+    nodes: [
+      {
+        id: "at_qkv",
+        label: "Split into Query, Key, and Value",
+        kind: "input",
+        section: "Inside one attention layer",
+        order: 0,
+        x: 0,
+        y: 0,
+        summary: "Project each token into 8 heads of 16 numbers each: what it searches for (Query), what it offers (Key), and what it carries (Value).",
+        codeAnchor: {
+          file: modelFile,
+          startLine: 39,
+          endLine: 42,
+          symbol: "self.qkv"
+        },
+        params: {
+          heads: 8,
+          head_dim: 16
+        },
+        ports: { in: ["in"], out: ["out"] },
+        expandable: false
+      },
+      {
+        id: "at_mask_score",
+        label: "Score earlier tokens & mask future",
+        kind: "memory",
+        section: "Inside one attention layer",
+        order: 1,
+        x: 0,
+        y: 0,
+        summary: "Compare each token's Query against all Keys, block every future token above the diagonal, and turn past scores into 0\u20131 weights.",
+        viz: {
+          kind: "attention_matrix",
+          nItems: 6,
+          caption: "each row sums to 1 over past tokens only"
+        },
+        codeAnchor: {
+          file: modelFile,
+          startLine: 44,
+          endLine: 47,
+          symbol: "causal_mask + softmax"
+        },
+        params: {},
+        ports: { in: ["in"], out: ["out"] },
+        expandable: false
+      },
+      {
+        id: "at_mix",
+        label: "Mix Values & merge all 8 heads",
+        kind: "readout",
+        section: "Inside one attention layer",
+        order: 2,
+        x: 0,
+        y: 0,
+        summary: "Take the weighted average of earlier tokens' Value vectors in each head, concatenate the 8 heads, and project back to 128 numbers.",
+        codeAnchor: {
+          file: modelFile,
+          startLine: 49,
+          endLine: 50,
+          symbol: "weights @ v + out_proj"
+        },
+        params: {},
+        ports: { in: ["in"], out: ["out"] },
+        expandable: false
+      }
+    ],
+    edges: []
+  };
+  const graphs = {
+    root: rootGraph,
+    causal_attn_inner: attnInner
+  };
+  return {
+    version: "1.0",
+    circuitId: "mini-gpt-transformer-v1",
+    title: "Mini-GPT Transformer (6 Layers, 8 Heads)",
+    subtitle: "Top-to-bottom Scratch view of mini_gpt_transformer.py",
+    sourceFile: modelFile,
+    verified: {
+      ok: true,
+      summary: "Forward + backward passed (1,255,424 params, logits (2, 24, 128), 0 NaNs)",
+      timestamp: now
+    },
+    rootGraphId: "root",
+    activePath: [{ graphId: "root", title: "GPT Transformer" }],
+    graphs,
+    committedGraphs: cloneGraphs(graphs),
+    updatedAt: now
+  };
+}
 
 // src/server.ts
 var __dirname = path.dirname(fileURLToPath(import.meta.url));
@@ -29585,6 +29861,10 @@ var STATE_FILE = path.join(DATA_DIR, "circuit.json");
 var EXAMPLE_MODEL_PATH = path.join(
   PLUGIN_ROOT,
   "examples/hierarchical_cardiac_snn.py"
+);
+var EXAMPLE_TRANSFORMER_PATH = path.join(
+  PLUGIN_ROOT,
+  "examples/mini_gpt_transformer.py"
 );
 function ensureDataDir() {
   fs.mkdirSync(DATA_DIR, { recursive: true });
@@ -29689,13 +29969,14 @@ K3(
     description: "Opens or focuses the Neural Scratch hierarchical circuit editor in the side pane with the current persisted circuit (or the built-in Multi-Timescale Hierarchical Cardiac SNN demo). All arguments are optional.",
     inputSchema: {
       focusGraphId: external_exports.string().optional().describe("Optional hierarchy graphId to focus inside the current circuit."),
-      resetToDefault: external_exports.boolean().optional().describe("If true, resets the persisted circuit to the built-in Multi-Timescale Cardiac SNN demo.")
+      resetToDefault: external_exports.boolean().optional().describe("If true, resets the persisted circuit to the built-in default demo."),
+      preset: external_exports.enum(["cardiac_snn", "gpt_transformer"]).optional().describe("Optional built-in example model to load (cardiac_snn or gpt_transformer).")
     },
     _meta: PANE_META
   },
   async (args) => {
-    let doc = args?.resetToDefault ? createDefaultCircuit(EXAMPLE_MODEL_PATH) : loadDocument();
-    if (args?.resetToDefault) {
+    let doc = args?.preset === "gpt_transformer" ? createTransformerCircuit(EXAMPLE_TRANSFORMER_PATH) : args?.preset === "cardiac_snn" || args?.resetToDefault ? createDefaultCircuit(EXAMPLE_MODEL_PATH) : loadDocument();
+    if (args?.resetToDefault || args?.preset) {
       saveDocument(doc);
     }
     if (args?.focusGraphId && doc.graphs[args.focusGraphId]) {

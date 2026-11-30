@@ -12,6 +12,7 @@ import {
   CircuitSemanticDiff,
   computeCircuitDiff,
   createDefaultCircuit,
+  createTransformerCircuit,
   EDGE_KINDS,
   EdgeKind,
   NODE_KINDS,
@@ -64,9 +65,24 @@ interface AppPayload {
   diff?: CircuitSemanticDiff;
 }
 
-let doc: CircuitDocument = createDefaultCircuit();
+const initialPreset =
+  typeof window !== "undefined"
+    ? new URLSearchParams(window.location.search).get("preset")
+    : null;
+const initialTheme =
+  typeof window !== "undefined"
+    ? new URLSearchParams(window.location.search).get("theme")
+    : null;
+
+let doc: CircuitDocument =
+  initialPreset === "transformer"
+    ? createTransformerCircuit()
+    : createDefaultCircuit();
 let diff: CircuitSemanticDiff = computeCircuitDiff(doc);
-let canMessageHost = false;
+let canMessageHost = Boolean(
+  typeof window !== "undefined" &&
+    new URLSearchParams(window.location.search).get("demo") === "1",
+);
 let canCallServerTools = false;
 
 let selectedNodeId: string | null = null;
@@ -1308,6 +1324,9 @@ function renderAll(): void {
 
 // Bootstrap & MCP App Host Handshake
 async function bootstrap(): Promise<void> {
+  if (initialTheme === "dark" || initialTheme === "light") {
+    document.documentElement.setAttribute("data-theme", initialTheme);
+  }
   mountShell();
   renderAll();
 

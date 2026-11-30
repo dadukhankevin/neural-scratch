@@ -85,6 +85,14 @@ function createInitialState(viz: BlockViz): any {
       target: Array.from({ length: count }, (_, i) => Math.sin(i * 0.9) * 0.75),
     };
   }
+  if (viz.kind === "attention_matrix") {
+    return {
+      tick: 0,
+      tokens: ["The", "cat", "sat", "on", "the", "mat"],
+      activeRow: 2,
+      head: 0,
+    };
+  }
   // score_bars
   return {
     tick: 0,
@@ -189,6 +197,15 @@ function stepViz(inst: ActiveViz, now: number): void {
     for (let i = 0; i < state.target.length; i++) {
       state.target[i] = Math.sin(code * 0.37 + i * 1.15) * 0.85;
     }
+    return;
+  }
+
+  if (viz.kind === "attention_matrix") {
+    if (now - inst.lastStepAt < 620) return;
+    inst.lastStepAt = now;
+    state.tick += 1;
+    state.activeRow = state.tick % state.tokens.length;
+    if (state.activeRow === 0) state.head = (state.head + 1) % 8;
     return;
   }
 
@@ -414,6 +431,88 @@ function drawViz(inst: ActiveViz): void {
       ctx.fillStyle = v >= 0 ? "#0d9488" : "#f43f5e";
       ctx.fillRect(x0 + i * step, v >= 0 ? midY - bh : midY, bw, bh);
     }
+    ctx.restore();
+    return;
+  }
+
+  if (viz.kind === "attention_matrix") {
+    const tokens: string[] = state.tokens;
+    const n = tokens.length;
+    const activeRow: number = state.activeRow;
+    const head: number = state.head;
+
+    const leftPad = 36;
+    const topPad = 5;
+    const gridH = h - topPad * 2;
+    const cellH = gridH / n;
+    const gridW = Math.min(w * 0.42, gridH * 1.65);
+    const cellW = gridW / n;
+
+    ctx.font = "600 9px ui-monospace, SFMono-Regular, Menlo, monospace";
+    ctx.textBaseline = "middle";
+
+    for (let r = 0; r < n; r++) {
+      const y = topPad + r * cellH;
+      ctx.textAlign = "right";
+      ctx.fillStyle = r === activeRow ? "#38bdf8" : muted;
+      ctx.fillText(tokens[r], leftPad - 5, y + cellH / 2);
+
+      for (let c = 0; c < n; c++) {
+        const x = leftPad + c * cellW;
+        if (c > r) {
+          ctx.fillStyle = dark ? "rgba(255,255,255,0.03)" : "rgba(15,23,42,0.04)";
+          ctx.fillRect(x + 1, y + 1, cellW - 2, cellH - 2);
+        } else {
+          const raw =
+            c === r
+              ? 0.45
+              : (Math.sin((r + 1) * 2.1 + (c + 1) * 1.7 + head * 1.3) * 0.5 + 0.5) * 0.85;
+          const boost = r === activeRow ? 0.25 : 0;
+          const alpha = Math.min(0.95, 0.14 + raw * 0.68 + boost);
+          ctx.fillStyle =
+            r === activeRow
+              ? `rgba(56, 189, 248, ${alpha.toFixed(2)})`
+              : `rgba(99, 102, 241, ${(alpha * 0.72).toFixed(2)})`;
+          ctx.fillRect(x + 1, y + 1, cellW - 2, cellH - 2);
+        }
+      }
+    }
+
+    const arcX0 = leftPad + gridW + 18;
+    const arcW = w - arcX0 - 12;
+    if (arcW > 70) {
+      const baseY = h - 16;
+      const stepX = arcW / Math.max(1, n - 1);
+      const fromX = arcX0 + activeRow * stepX;
+
+      for (let c = 0; c < activeRow; c++) {
+        const toX = arcX0 + c * stepX;
+        const wt =
+          Math.sin((activeRow + 1) * 2.1 + (c + 1) * 1.7 + head * 1.3) * 0.45 + 0.5;
+        const midX = (fromX + toX) / 2;
+        const arcH = Math.min(baseY - 12, 12 + (activeRow - c) * 9);
+        ctx.beginPath();
+        ctx.moveTo(fromX, baseY - 5);
+        ctx.quadraticCurveTo(midX, baseY - 5 - arcH, toX, baseY - 5);
+        ctx.strokeStyle = `rgba(56, 189, 248, ${(0.22 + wt * 0.75).toFixed(2)})`;
+        ctx.lineWidth = 0.8 + wt * 2.1;
+        ctx.stroke();
+      }
+
+      ctx.textAlign = "center";
+      ctx.font = "700 9.5px ui-monospace, SFMono-Regular, Menlo, monospace";
+      for (let i = 0; i < n; i++) {
+        const tx = arcX0 + i * stepX;
+        ctx.fillStyle = i === activeRow ? "#38bdf8" : i < activeRow ? text : muted;
+        ctx.fillText(tokens[i], tx, h - 7);
+      }
+
+      ctx.textAlign = "right";
+      ctx.fillStyle = muted;
+      ctx.font = "600 9px ui-monospace, SFMono-Regular, Menlo, monospace";
+      ctx.fillText(`head ${head + 1}/8`, w - 8, 10);
+    }
+
     ctx.restore();
     return;
   }
