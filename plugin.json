@@ -1,0 +1,11 @@
+{
+  "name": "neural-scratch",
+  "displayName": "Neural Scratch",
+  "description": "View and edit PyTorch and spiking neural networks as stacked Scratch blocks in the side pane. Open any block to inspect its inner steps, reorder or duplicate blocks, and send your edits back to update the Python code.",
+  "logo": "assets/logo.svg",
+  "suggestedPrompts": [
+    "Open Neural Scratch with our Multi-Timescale Cardiac SNN.",
+    "Read my PyTorch model file and display it as Scratch blocks in the side pane.",
+    "Apply my edits in Neural Scratch to the Python file."
+  ]
+}
